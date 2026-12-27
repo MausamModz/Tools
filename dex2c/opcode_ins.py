@@ -326,7 +326,7 @@ def conststring(ins, irbuilder):
     logger.debug('ConstString : %s', ins.get_output())
     val_a = irbuilder.write_variable(ins.AA)
     val_a.refine_type('Ljava/lang/String;')
-    return LoadConstant(val_a, Constant(ins.get_raw_string(), 'Ljava/lang/String;'), irbuilder.obfus)
+    return LoadConstant(val_a, Constant(ins.cm.get_mutf8_bytes(ins.BBBB), 'Ljava/lang/String;'))
 
 
 # const-string/jumbo vAA ( 8b )
@@ -334,7 +334,7 @@ def conststringjumbo(ins, irbuilder):
     logger.debug('ConstStringJumbo %s', ins.get_output())
     val_a = irbuilder.write_variable(ins.AA)
     val_a.refine_type('Ljava/lang/String;')
-    return LoadConstant(val_a, Constant(ins.get_raw_string(), 'Ljava/lang/String;'), irbuilder.obfus)
+    return LoadConstant(val_a, Constant(ins.cm.get_mutf8_bytes(ins.BBBBBBBB), 'Ljava/lang/String;'))
 
 
 # const-class vAA, type@BBBB ( 8b )

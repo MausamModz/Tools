@@ -6659,6 +6659,11 @@ class ClassManager(object):
             log.warning("unknown string item @ 0x%x(%d)" % (off, idx))
             return "AG:IS: invalid string"
 
+    def get_mutf8_bytes(self, idx):
+        """Return the original DEX string bytes without the trailing NUL."""
+        item = self.__manage_item["TYPE_STRING_ID_ITEM"][idx]
+        return bytes(self.__strings_off[item.get_string_data_off()].data)
+
     def get_raw_string(self, idx):
         """
         Return the (unprocessed) string from the string table at index `idx`.

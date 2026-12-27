@@ -223,7 +223,7 @@ def get_params_type(descriptor):
 
 def get_method_triple(method, return_type=True):
     method_triple = method.get_triple()
-    cls_name = method.class_name
+    cls_name = method.get_class_name()
     _, name, proto = method_triple
     if return_type:
         return cls_name, name, proto

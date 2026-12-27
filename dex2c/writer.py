@@ -35,7 +35,8 @@ class TmpnameAllocator(object):
 
 
 class Writer(object):
-    def __init__(self, irmethod, dynamic_register):
+    def __init__(self, irmethod, dynamic_register, obfuscate=False):
+        self.obfuscate = obfuscate
         self.graph = irmethod.graph
         self.method = irmethod.method
         self.irmethod = irmethod
@@ -87,6 +88,8 @@ class Writer(object):
         name = self.irmethod.constructor_helper or name
         jni_name = self.irmethod.native_symbol or JniLongName(class_name, name, proto)
 
+        if self.obfuscate:
+            self.write('#include "obfuscate.h"\n')
         self.write("\n/* %s->%s%s */\n" % (class_name, name, proto))
 
         if self.dynamic_register:
@@ -105,14 +108,11 @@ class Writer(object):
             proto = ', '.join(['%s p%s' % (get_native_type(p_type), param) for p_type,
                                                                                param in
                                zip(self.irmethod.params_type, params)])
-        if proto:
-            self.write('(JNIEnv *env, jobject thiz, %s)' % proto)
-            if self.dynamic_register:
-                self.prototype.append('(JNIEnv *env, jobject thiz, %s)' % proto)
-        else:
-            self.write('(JNIEnv *env, jobject thiz)')
-            if self.dynamic_register:
-                self.prototype.append('(JNIEnv *env, jobject thiz)')
+        receiver = 'jclass clazz' if 'static' in access else 'jobject thiz'
+        signature = '(JNIEnv *env, %s%s)' % (receiver, ', ' + proto if proto else '')
+        self.write(signature)
+        if self.dynamic_register:
+            self.prototype.append(signature)
         self.write('{\n')
         nodes = self.irmethod.irblocks
         for node in nodes:
@@ -192,7 +192,7 @@ class Writer(object):
         self.write("D2C_GET_PENDING_EX\n")
         self.write("if (!exception) goto EX_UnwindBlock;\n")
         for atype, handle in landing_pad.handles.items():
-            self.write('if(d2c_is_instance_of(env, exception, DCC_CLASS("%s"))) {\n' % (get_type(atype)))
+            self.write('if(d2c_is_instance_of(env, exception, "%s")) {\n' % (get_type(atype)))
             self.write('goto L%d;\n' % handle.num)
             self.write('}\n')
             self.write("if (env->ExceptionCheck()) goto EX_UnwindBlock;\n")
@@ -240,12 +240,13 @@ class Writer(object):
         for ins in ret.get_ins():
             self.visit_ins(ins)
 
-    def visit_load_constant(self, ins, obfus=False):
+    def visit_load_constant(self, ins):
         val = ins.get_value()
         atype = val.get_type()
-        self.write_trace(ins)
-        cst = ins.get_cst().get_constant()
         cst_type = ins.get_cst().get_type()
+        if not (self.obfuscate and cst_type == 'Ljava/lang/String;'):
+            self.write_trace(ins)
+        cst = ins.get_cst().get_constant()
         if atype == 'F':
             self.write('v%s = d2c_bitcast_to_float(%r);\n' % (self.ra(val), cst))
         elif atype == 'D':
@@ -253,8 +254,15 @@ class Writer(object):
         elif cst_type == 'Ljava/lang/String;':
             self.write('{\n')
             self.write_define_ex_handle(ins)
-            literal = 'AY_OBFUSCATE("%s")' % cst if obfus else '"%s"' % cst
-            self.write('jstring next_value = env->NewStringUTF(%s);\n' % literal)
+            literal = '"%s"' % cst
+            if self.obfuscate:
+                # Each call site has its own thread-local buffer. Restore its
+                # encoded form even when JNI reports a pending exception.
+                self.write('auto &text = AY_OBFUSCATE(%s);\n' % literal)
+                self.write('jstring next_value = env->NewStringUTF(text);\n')
+                self.write('text.encrypt();\n')
+            else:
+                self.write('jstring next_value = env->NewStringUTF(%s);\n' % literal)
             self.commit_result(val)
             self.write('#undef EX_HANDLE\n}\n')
         elif cst_type == 'Ljava/lang/Class;':

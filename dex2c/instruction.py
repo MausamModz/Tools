@@ -147,6 +147,8 @@ class Constant(Value):
             self.refine_type(vtype)
 
     def get_constant(self):
+        if isinstance(self.constant, (bytes, bytearray, memoryview)) and self.var_type == 'Ljava/lang/String;':
+            return ''.join('\\x%02x' % byte for byte in self.constant)
         if self.var_type and self.var_type[0] == 'L':
             return util.hex_escape_string(self.constant)
         else:
@@ -371,13 +373,12 @@ class Instruction(object):
 
 
 class LoadConstant(Instruction):
-    def __init__(self, value, cst, obfus=False):
+    def __init__(self, value, cst):
         super(LoadConstant, self).__init__()
         self.value = value
         self.value.refine_type(cst.get_type())
         self.value.is_const = True
         self.operands.append(cst)
-        self.obfus = obfus
 
     @property
     def constant(self):
@@ -397,7 +398,7 @@ class LoadConstant(Instruction):
         return False
 
     def visit(self, visitor):
-        return visitor.visit_load_constant(self, self.obfus)
+        return visitor.visit_load_constant(self)
 
     def __str__(self):
         return '%s = %s' % (str(self.value), str(self.operands[0]))

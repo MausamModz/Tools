@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 
-from androguard.core.bytecodes.dvm import determineNext
+from androguard.core.bytecodes.dvm import determineNext, determineException
 
 
 @dataclass(frozen=True)
@@ -13,10 +13,10 @@ class Constructor:
     wrapper_offsets: frozenset
 
 
-def plan(dex, method, helper="dccInit"):
+def plan(dex, method):
     code = method.get_code()
     instructions = list(method.get_instructions())
-    if not instructions or code.get_tries_size() or code.ins_size > 255:
+    if not instructions or code.ins_size > 255:
         return None
     this = code.registers_size - code.ins_size
     offset = 0
@@ -64,7 +64,14 @@ def plan(dex, method, helper="dccInit"):
             targets = determineNext(ins, offset, method)
             if any(t not in body or body[t].get_op_value() > 255 for t in targets):
                 return None
+    # A protected range and its handlers must remain entirely in the helper.
+    for start, end, *handlers in determineException(dex, method):
+        if start not in body or end >= offset or not handlers:
+            return None
+        if any(target not in body for _, target in handlers):
+            return None
     names = {m.get_name() for m in cls.get_methods()}
+    helper = "dccInit"
     while helper in names:
         helper += "_"
     return Constructor(helper, ref.get_class_name() + "-><init>" + ref.get_real_descriptor(),

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import argparse
-from hashlib import sha256
 import re
 from sys import setrecursionlimit
 from json import load
@@ -13,7 +12,6 @@ from androguard.core.analysis import analysis
 from androguard.core.bytecodes import dvm
 from dex2c.compiler import Dex2C
 from dex2c import constructors
-from dex2c.alignment import align_apk
 from dex2c.util import (
     JniLongName,
     get_method_triple,
@@ -38,10 +36,6 @@ def flag(value):
     if isinstance(value, str) and value.strip().lower() in ("true", "false"):
         return value.strip().lower() == "true"
     raise ValueError(f"Expected a boolean, got {value!r}")
-
-
-def alias(prefix, value):
-    return prefix + sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
 class MethodFilter(object):
@@ -72,7 +66,7 @@ class MethodFilter(object):
                     self._keep_filters.append(re.compile(line))
                 elif line[0] == "=":
                     line = line[1:].strip()
-                    self._compile_full_match.add(line)
+                    self._compile_full_match.add(line.replace(";->", ";", 1))
                 else:
                     self._compile_filters.append(re.compile(line))
 
@@ -131,39 +125,38 @@ class MethodFilter(object):
                         if type_desc.endswith("Dex2C;"):
                             self._add_annotation_method(method)
 
-    def should_compile(self, method):
-        # don't compile functions that have same parameter but differ return type
-        if method in self.conflict_methods:
-            return False
-        # synthetic method
-        if is_synthetic_method(method) and self.skip_synthetic_methods:
-            return False
-        # native method
+    def decision(self, method, dynamic_register):
+        triple = get_method_triple(method)
+        owner, name, proto = triple
+        full = "".join(triple)
+        smali = owner + "->" + name + proto
+        def matches(rule):
+            return rule.search(full) or ("->" in rule.pattern and rule.search(smali))
+        if not (full in self._compile_full_match or method in self.annotated_methods
+                or any(matches(rule) for rule in self._compile_filters)):
+            return None
+        if any(matches(rule) for rule in self._keep_filters):
+            return "excluded by filter"
         if is_native_method(method):
-            return False
-        method_triple = get_method_triple(method)
-        cls_name, name, _ = method_triple
-        # Skip static constructor
+            return "already native"
+        if method.get_code() is None:
+            return "no bytecode"
         if name == "<clinit>":
-            return False
-        if (name == "<init>" and not self.allow_init_methods) or method.get_code() is None:
-            return False
-        # Android VM may find the wrong method using short jni name
-        # don't compile function if there is a same named native method
-        if (cls_name, name) in self.native_methods:
-            return False
-        full_name = "".join(method_triple)
-        for rule in self._keep_filters:
-            if rule.search(full_name):
-                return False
-        if full_name in self._compile_full_match:
-            return True
-        if method in self.annotated_methods:
-            return True
-        for rule in self._compile_filters:
-            if rule.search(full_name):
-                return True
-        return False
+            return "class initializer kept for startup"
+        if name == "<init>" and not self.allow_init_methods:
+            return "allow_init disabled"
+        if self.skip_synthetic_methods and is_synthetic_method(method):
+            return "synthetic excluded"
+        # RegisterNatives binds the complete descriptor, including the result.
+        if not dynamic_register:
+            if method in self.conflict_methods:
+                return "return overload needs dynamic registration"
+            if (owner, name) in self.native_methods:
+                return "native overload needs dynamic registration"
+        return "compile"
+
+    def should_compile(self, method, dynamic_register=False):
+        return self.decision(method, dynamic_register) == "compile"
 
 
 class APKEditor:
@@ -257,20 +250,14 @@ class DCC:
         self.out_file = args_["output"]
         self.is_apk, self.min_sdk = is_apk(self.input_file)
         self.is_dex, self.api = (False, -1) if self.is_apk else is_dex(self.input_file)
-        self.obfus = flag(args_.get("string_obfuscation", args_["obfuscate"]))
-        self.class_obfus = flag(args_.get("class_obfuscation", False))
+        self.obfuscate = flag(args_.get("obfuscate", False))
         self.dynamic_register = args_["dynamic_register"]
         self.skip_synthetic_methods = args_["skip_synthetic"]
         self.allow_init_methods = args_["allow_init"]
-        self.zipalign_path = args_.get("zipalign_path")
-        self.ndk_dir = args_.get("ndk_dir")
         self.ignore_app_lib_abis = args_["force_keep_libs"]
         self.do_compile = not args_["no_build"]
         self.filter_cfg = args_["filter"]
         self.custom_loader = args_["custom_loader"]
-        if self.class_obfus and self.custom_loader:
-            package = self.custom_loader.rpartition(".")[0]
-            self.custom_loader = package + "." + alias("C", self.custom_loader)
         self.force_custom_loader = args_["force_custom_loader"]
         self.lib_name = args_["lib_name"]
         self.project_dir = args_["source_dir"]
@@ -418,50 +405,21 @@ class DCC:
         if missing:
             raise RuntimeError("Missing smali methods: %r" % sorted(missing)[:5])
 
-    def native_symbol(self, triple):
-        owner, name, proto = triple
-        if not self.dynamic_register:
-            return JniLongName(*triple)
-        if self.class_obfus:
-            owner = "L" + alias("C", owner) + ";"
-        if self.obfus:
-            name = alias("m", name + proto)
-        if self.class_obfus or self.obfus:
-            # A full descriptor digest distinguishes overloads without embedding
-            # argument class names in the C++ symbol.
-            return JniLongName(owner, name, "()V") + alias("p", proto)
-        return JniLongName(*triple)
-
-    def name_defines(self):
-        return ("#define DCC_MEMBER(x) " + ("AY_OBFUSCATE(x)" if self.obfus else "x") +
-                "\n#define DCC_CLASS(x) " + ("AY_OBFUSCATE(x)" if self.class_obfus else "x") + "\n")
-
     def write_compiled_methods(self):
         source_dir = path.join(self.project_dir, "jni", "nc")
         if not path.exists(source_dir):
             makedirs(source_dir)
-        # Track used filenames case-insensitively to detect FAT/sdcard collisions.
-        # When two JNI long names differ only in case they map to the same file on
-        # a case-insensitive filesystem (Android sdcard / FAT / exFAT / NTFS).
-        # We de-duplicate by appending a counter suffix to the *filename only* —
-        # the actual C++ function name inside the file is always the real JNI symbol.
-        used_lower: dict = {}  # lower(filename_stem) -> counter
-        for method_triple, code in self.compiled_methods.items():
-            full_name = self.native_symbol(method_triple)
-            stem = full_name
-            lower_stem = stem.lower()
-            if lower_stem in used_lower:
-                used_lower[lower_stem] += 1
-                stem = "%s_%d" % (full_name, used_lower[lower_stem])
-                Logger.warning(
-                    " Case-collision: renaming file to %s.cpp for %s" % (stem, method_triple)
-                )
-            else:
-                used_lower[lower_stem] = 0
+        used = set()
+        for index, (method_triple, code) in enumerate(self.compiled_methods.items()):
+            stem = self.symbols[method_triple]
+            # Keep long exported JNI names intact. Only shorten the file path.
+            if len(stem) > 180 or stem.casefold() in used:
+                stem = "dcc_method_%d" % index
+            used.add(stem.casefold())
             filepath = path.join(source_dir, stem) + ".cpp"
             try:
                 with open(filepath, "w", encoding="utf-8") as fp:
-                    fp.write(self.name_defines() + '#include "Dex2C.h"\n' + code)
+                    fp.write('#include "Dex2C.h"\n' + code)
             except Exception as e:
                 raise RuntimeError(f"Cannot write {filepath}") from e
         with open(path.join(source_dir, "compiled_methods.txt"), "w") as fp:
@@ -474,7 +432,7 @@ class DCC:
 
     def compile_dex(self):
         Logger.info(" Converting...")
-        compiled_method_code, native_method_prototype, errors = None, None, None
+        self.symbols = {}
         self.constructors = {}
         dex_analysis = analysis.Analysis()
         native_method_prototype = {}
@@ -489,42 +447,40 @@ class DCC:
                 self.skip_synthetic_methods,
                 self.allow_init_methods,
             )
-            compiler = Dex2C(dex, dex_analysis, self.obfus, self.dynamic_register)
+            compiler = Dex2C(dex, dex_analysis, self.dynamic_register, obfuscate=self.obfuscate)
             for m in dex.get_methods():
-                method_triple = get_method_triple(m)
-                if not method_filter.should_compile(m):
+                original = get_method_triple(m)
+                status = method_filter.decision(m, self.dynamic_register)
+                if status is None:
                     continue
-                original = method_triple
-                info = None
-                if method_triple[1] == "<init>":
-                    helper = alias("m", original[0] + original[2]) if self.obfus else "dccInit"
-                    info = constructors.plan(dex, m, helper)
-                    if info is None:
-                        Logger.info("Keeping complex constructor in DEX: %s", original)
-                        continue
-                    method_triple = (original[0], info.helper, original[2])
-                jni_longname = self.native_symbol(method_triple)
-                full_name = "".join(method_triple)
-                if len(jni_longname) > 220:
-                    Logger.debug(
-                        " Name to long %s(> 220) %s" % (jni_longname, full_name)
-                    )
+                owner, name, proto = original
+                if status != "compile":
                     continue
                 try:
-                    code = compiler.get_source_method(m, info, jni_longname)
+                    info = constructors.plan(dex, m) if name == "<init>" else None
+                    if name == "<init>" and info is None:
+                        continue
+                    key = (owner, info.helper if info else name, proto)
+                    if key in compiled_method_code:
+                        raise ValueError("Duplicate method across DEX files")
+                    symbol = JniLongName(*key)
+                    if symbol in native_method_prototype:
+                        if not self.dynamic_register:
+                            raise ValueError("Ambiguous JNI export")
+                        symbol = "dcc_overload_%d" % len(compiled_method_code)
+                    source, prototype = compiler.get_source_method(m, info, symbol)
+                    if not source:
+                        raise ValueError("No executable blocks")
                 except Exception as e:
-                    Logger.warning(
-                        " compile method failed:%s (%s)" % (full_name, str(e)),
-                        exc_info=True,
-                    )
-                    errors.append("%s:%s" % (full_name, str(e)))
+                    signature = owner + "->" + name + proto
+                    Logger.warning("Cannot convert %s: %s", signature, e, exc_info=True)
+                    errors.append("%s: %s" % (signature, e))
                     continue
-                if code[0]:
-                    if info:
-                        self.constructors[original] = info
-                        Logger.info("Constructor helper %s -> %s", original, info.helper)
-                    compiled_method_code[method_triple] = code[0]
-                    native_method_prototype[jni_longname] = code[1]
+                if info:
+                    self.constructors[original] = info
+                self.symbols[key] = symbol
+                compiled_method_code[key] = source
+                native_method_prototype[symbol] = prototype
         return compiled_method_code, native_method_prototype, errors
 
     def get_classes_folders(self):
@@ -638,7 +594,7 @@ class DCC:
         export_list = {}
         # Make export list
         for method_triple in sorted(self.compiled_methods.keys()):
-            full_name = self.native_symbol(method_triple)
+            full_name = self.symbols[method_triple]
             if not full_name in self.method_prototypes:
                 raise Exception(
                     "Method %s prototype info could not be found" % full_name
@@ -664,7 +620,7 @@ class DCC:
         # Generate extern block and export block
         extern_block = []
         export_block = ["\njclass clazz;\n"]
-        export_block_template = 'clazz = env->FindClass(DCC_CLASS("%s"));\nif (clazz == nullptr)\n    return "Class not found";\n'
+        export_block_template = 'clazz = env->FindClass("%s");\nif (clazz == nullptr)\n    return "Class not found";\n'
         export_block_template += (
             "const JNINativeMethod export_method_%d[] = {\n%s\n};\n"
         )
@@ -677,7 +633,7 @@ class DCC:
             )
             export_methods = ",\n".join(
                 [
-                    '{(char*)DCC_MEMBER("%s"), (char*)DCC_CLASS("%s"), (void *)%s}' % (method[0], method[1], method[2])
+                    '{(char*)"%s", (char*)"%s", (void *)%s}' % (method[0], method[1], method[2])
                     for method in methods
                 ]
             )
@@ -689,7 +645,7 @@ class DCC:
         # Write DynamicRegister.cpp
         filepath = path.join(source_dir, "DynamicRegister.cpp")
         with open(filepath, "w", encoding="utf-8") as fp:
-            fp.write(self.name_defines() + '#include "obfuscate.h"\n#include "DynamicRegister.h"\n\n')
+            fp.write('#include "DynamicRegister.h"\n\n')
             fp.write("\n".join(extern_block))
             fp.write("\n\nconst char *dynamic_register_compile_methods(JNIEnv *env) {")
             fp.write("\n".join(export_block))
@@ -854,8 +810,8 @@ class DCC:
                     file.writelines(content)
             # Skip signing and just output the unsigned APK
             unsigned_apk = APKEditor.compile_apk(self.decompiled_dir)
-            align_apk(unsigned_apk, self.out_file, self.zipalign_path, self.ndk_dir)
-            Logger.info(f"Completed (aligned, unsigned): {self.out_file}")
+            copy(unsigned_apk, self.out_file)
+            Logger.info(f"Completed (unsigned): {self.out_file}")
 
 
 def is_windows():
@@ -987,9 +943,11 @@ if __name__ == "__main__":
         "--output",
         help="Output file path, default: output.apk for APK, output.zip for DEX",
     )
-    parser.add_argument(
-        "-p", "--obfuscate", action="store_true", help="Obfuscate string constants."
-    )
+    strings = parser.add_mutually_exclusive_group()
+    strings.add_argument("-p", "--obfuscate", action="store_true", default=None,
+                         help="Obfuscate literal strings in converted methods.")
+    strings.add_argument("--no-obfuscate", action="store_false", dest="obfuscate",
+                         default=None, help="Disable literal obfuscation for this build.")
     parser.add_argument(
         "-d",
         "--dynamic-register",
@@ -1051,20 +1009,16 @@ if __name__ == "__main__":
         help="Converted cpp code, compressed as zip output file. Works with --no-build",
     )
     args = vars(parser.parse_args())
-    cli_obfuscate = args["obfuscate"]
     with open("dcc.cfg") as fp:
         dcc_cfg = load(fp)
+    if args["obfuscate"] is None:
+        args["obfuscate"] = flag(dcc_cfg.get("obfuscate", False))
     for key in list(args.keys())[1:]:
         if key in dcc_cfg and dcc_cfg[key] and args[key] == parser.get_default(key):
             args[key] = dcc_cfg[key]
         if args[key] is not None:
             Logger.info(f"     {key} = {args[key]}")
-    args["string_obfuscation"] = (cli_obfuscate or
-                                   flag(dcc_cfg.get("string_obfuscation", args["obfuscate"])))
-    args["class_obfuscation"] = flag(dcc_cfg.get("class_obfuscation", False))
     args["allow_init"] = flag(args["allow_init"])
-    args["zipalign_path"] = dcc_cfg.get("zipalign_path")
-    args["ndk_dir"] = dcc_cfg.get("ndk_dir")
     ndk_build = None
     if not args["no_build"]:
         if not dcc_cfg.get("ndk_dir"):

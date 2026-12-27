@@ -120,18 +120,37 @@ python3 dcc.py --help
 - all options can be configured in dcc.cfg ; options passed to the command line have priority
 - adjust APP_PLATFORM automatically
 
+### Method selection
+
+A constructor helper means the DEX constructor calls a private native dccInit
+method after its superclass or delegate call. Class initializers stay in DEX
+to preserve library loading order. Already-native methods have no DEX body
+to translate. An absent signature did not match the configured selection rules.
+
+With dynamic registration enabled, overloads use full descriptors and distinct
+C++ symbols. With dynamic registration disabled, ambiguous JNI exports stay
+in DEX. Both =Lpackage/Class;method()V and =Lpackage/Class;->method()V select
+an exact method. Long method names use shorter filenames where needed.
+
+### String literals
+
+The supplied dcc.cfg enables "obfuscate": true. Use -p or --obfuscate to enable
+it for a single run, or --no-obfuscate to disable it without changing the file.
+The option applies to const-string and const-string/jumbo in converted methods.
+The converter preserves DEX modified UTF-8 bytes for JNI, including embedded
+nulls. Native source files still contain escaped literals. Obfuscation does
+not provide secret storage. Class names and method names are unchanged.
+
 ### Settings
 
 |  Cli  |  Config  |  Default  |
 | ----- | -------- |  -------- |
 |-i, --input|||
 | -o, --output|output|output.(apk\|zip)|
-|-p, --obfuscate|string_obfuscation|true in this configuration|
-| |class_obfuscation|true in this configuration|
+|-p, --obfuscate / --no-obfuscate|obfuscate|true in this configuration|
 |-d, --dynamic-register|dynamic_register|false|
 |-s, --skip-synthetic|skip_synthetic|false|
 |-a, --allow-init|allow_init|true in this configuration|
-| |zipalign_path|automatic discovery or Python fallback|
 |-k, --force-keep-libs|force_keep_libs|false|
 |-b, --no-build|no_build|false|
 |-f, --filter|filter|filter.txt|

@@ -72,7 +72,7 @@ class IrMethod(object):
 
 
 class IrBuilder(object):
-    def __init__(self, methanalysis, obfus, dynamic_register):
+    def __init__(self, methanalysis, dynamic_register=False, obfuscate=False):
         method = methanalysis.get_method()
         self.method = method
         self.irmethod = None
@@ -83,6 +83,7 @@ class IrBuilder(object):
         self.var_to_name = defaultdict()
         self.offset_to_node = {}
         self.graph = None
+        self.obfuscate = obfuscate
         self.dynamic_register = dynamic_register
 
         self.access = util.get_access_method(method.get_access_flags())
@@ -97,7 +98,6 @@ class IrBuilder(object):
 
         self.var_versions = defaultdict(int)
         
-        self.obfus = obfus
 
         code = self.method.get_code()
         if code:
@@ -133,7 +133,7 @@ class IrBuilder(object):
 
         irmethod.native_symbol = getattr(self, "native_symbol", None)
         irmethod.constructor_helper = getattr(self, "constructor_helper", None)
-        writer = Writer(irmethod, self.dynamic_register)
+        writer = Writer(irmethod, self.dynamic_register, self.obfuscate)
         writer.write_method()
         irmethod.writer = writer
         return irmethod
@@ -472,19 +472,19 @@ class DvClass(object):
 
 
 class Dex2C:
-    def __init__(self, vm, vmx, obfus, dynamic_register):
+    def __init__(self, vm, vmx, dynamic_register, obfuscate=False):
         self.vm = vm
         self.vmx = vmx
-        self.obfus = obfus
+        self.obfuscate = obfuscate
         self.dynamic_register = dynamic_register
         
 
     def get_source_method(self, m, constructor=None, native_symbol=None):
         mx = self.vmx.get_method(m)
-        z = IrBuilder(mx, self.obfus, self.dynamic_register)
+        z = IrBuilder(mx, self.dynamic_register, self.obfuscate)
+        z.native_symbol = native_symbol
         z.constructor_helper = constructor.helper if constructor else None
         z.wrapper_offsets = constructor.wrapper_offsets if constructor else ()
-        z.native_symbol = native_symbol
         irmethod = z.process()
         if irmethod:
             return (irmethod.get_source(), irmethod.get_prototype())

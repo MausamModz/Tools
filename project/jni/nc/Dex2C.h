@@ -6,38 +6,30 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <android/log.h>
-#include <obfuscate.h>
 
 //#define DEBUG
-#ifndef DCC_CLASS
-#define DCC_CLASS(x) x
-#endif
-#ifndef DCC_MEMBER
-#define DCC_MEMBER(x) x
-#endif
-
 #define D2C_RESOLVE_CLASS(cached_class, class_name)                          \
-  if (cached_class == NULL && d2c_resolve_class(env, &cached_class, DCC_CLASS(class_name))) {                   \
+  if (cached_class == NULL && d2c_resolve_class(env, &cached_class, class_name)) {                   \
     goto EX_HANDLE;                                                            \
   }
 
 #define D2C_RESOLVE_METHOD(cached_class, cached_method, class_name, method_name, signature)                             \
-    if (cached_method == NULL && d2c_resolve_method(env, &cached_class, &cached_method, false, DCC_CLASS(class_name), DCC_MEMBER(method_name), DCC_CLASS(signature))) {            \
+    if (cached_method == NULL && d2c_resolve_method(env, &cached_class, &cached_method, false, class_name, method_name, signature)) {            \
         goto EX_HANDLE;                                                                                                     \
     }
 
 #define D2C_RESOLVE_STATIC_METHOD(cached_class, cached_method, class_name, method_name, signature)                      \
-    if (cached_method == NULL && d2c_resolve_method(env, &cached_class, &cached_method, true, DCC_CLASS(class_name), DCC_MEMBER(method_name), DCC_CLASS(signature))) {             \
+    if (cached_method == NULL && d2c_resolve_method(env, &cached_class, &cached_method, true, class_name, method_name, signature)) {             \
         goto EX_HANDLE;                                                                                                     \
     }
 
 #define D2C_RESOLVE_FIELD(cached_class, cached_field, class_name, field_name, signature)                               \
-  if (cached_field == NULL && d2c_resolve_field(env, &cached_class, &cached_field, false, DCC_CLASS(class_name), DCC_MEMBER(field_name), DCC_CLASS(signature))) {                  \
+  if (cached_field == NULL && d2c_resolve_field(env, &cached_class, &cached_field, false, class_name, field_name, signature)) {                  \
     goto EX_HANDLE;                                                                                                         \
   }
 
 #define D2C_RESOLVE_STATIC_FIELD(cached_class, cached_field, class_name, field_name, signature)                        \
-  if (cached_field == NULL && d2c_resolve_field(env, &cached_class, &cached_field, true, DCC_CLASS(class_name), DCC_MEMBER(field_name), DCC_CLASS(signature))) {                   \
+  if (cached_field == NULL && d2c_resolve_field(env, &cached_class, &cached_field, true, class_name, field_name, signature)) {                   \
     goto EX_HANDLE;                                                                                                         \
   }
 
@@ -62,7 +54,7 @@
   }
 
 #define D2C_CHECK_CAST(obj, clz, class_name)                                \
-  if (d2c_check_cast(env, obj, clz, DCC_CLASS(class_name))) {                          \
+  if (d2c_check_cast(env, obj, clz, class_name)) {                          \
     goto EX_HANDLE;                                                         \
   }
 

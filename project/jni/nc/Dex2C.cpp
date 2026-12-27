@@ -12,8 +12,6 @@
 #include "well_known_classes.h"
 #include "DynamicRegister.h"
 
-// Obfuscated literals use thread-local storage. Cache keys must outlive
-// the resolving thread and own their data.
 struct MemberTriple {
     std::string owner, member, signature;
     MemberTriple(const char *cls, const char *name, const char *sig)
