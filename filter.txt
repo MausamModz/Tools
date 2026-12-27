@@ -1,0 +1,17 @@
+# Examples
+com/example/Application/App;.*
+com/example/Application/App\$a0p;.*
+com/example/Application/App\$F;.*
+com/example/Application/App\$L;.*
+com/example/Application/MainActivity;.*
+com/example/Application/MainActivity\$c2020060317;.*
+
+# Note:
+# Lcom/example/Application/AppActivity$1;<init>(...)V
+# All four constructors exclude
+# If you want to exclude all constructors for these four anonymous inner classes, you can use this single regex:
+# This will match the constructors from $1 to $4.
+# !Lcom/example/Application/AppActivity\$1\$[1-3];<init>\(.*\)V
+
+# If you want to exclude all constructors for $1$1, $1$2, and $1$3:
+# !Lcom/example/Application/AppActivity\$1\$[1-3];<init>\(.*\)V
